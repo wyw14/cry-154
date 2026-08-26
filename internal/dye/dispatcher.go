@@ -67,7 +67,11 @@ func (dispatcher *Dispatcher) compensate(ctx context.Context, result *DispatchRe
 		if action.Actual <= 0 {
 			continue
 		}
-		volume := action.Material.PlannedLiters
+		// Retract only what the flow meter confirmed was actually dosed. A
+		// failing pump may deliver a fraction of the planned volume; basing
+		// the retraction on PlannedLiters would pull more out of the bath
+		// than was ever injected, dropping the bath level below its start.
+		volume := action.Actual
 		compensated := Action{Material: action.Material, Actual: volume}
 		if err := dispatcher.pump.Withdraw(ctx, action.Material.Code, volume); err != nil {
 			compensated.Error = err.Error()
