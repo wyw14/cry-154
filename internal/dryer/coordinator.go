@@ -3,7 +3,6 @@ package dryer
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/wyw14/cry-154/internal/journal"
 	"github.com/wyw14/cry-154/internal/model"
@@ -22,22 +21,9 @@ func NewCoordinator(controller *Controller, state *State, store *journal.Store) 
 func (coordinator *Coordinator) Run(ctx context.Context, runID model.ID, cycles int, startMoisture float64) error {
 	moisture := startMoisture
 	for index := 0; index < cycles; index++ {
-		drain, err := coordinator.controller.factory.Open(ctx)
-		if err != nil {
+		if err := coordinator.runCycle(ctx, runID, moisture); err != nil {
 			return err
 		}
-		coordinator.state.OpenDrain()
-		defer func() {
-			drain.Close()
-			coordinator.state.CloseDrain()
-		}()
-		if err := ctx.Err(); err != nil {
-			if coordinator.journal != nil {
-				coordinator.journal.Append(runID, "dryer.failed", map[string]string{"error": err.Error()})
-			}
-			return err
-		}
-		coordinator.state.CompleteCycle(moisture)
 		moisture *= 0.82
 	}
 	if coordinator.journal != nil {
@@ -51,10 +37,34 @@ func (coordinator *Coordinator) Run(ctx context.Context, runID model.ID, cycles 
 	return nil
 }
 
-func (coordinator *Coordinator) runCycle(ctx context.Context, moisture float64) error {
-	cycleCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer cancel()
-	return coordinator.controller.Cycle(cycleCtx, moisture)
+func (coordinator *Coordinator) runCycle(ctx context.Context, runID model.ID, moisture float64) error {
+	drain, err := coordinator.controller.factory.Open(ctx)
+	if err != nil {
+		return err
+	}
+	// Release the condensate connection as soon as this cycle ends. Deferring
+	// from the outer Run loop would keep every cycle's drain open until the
+	// whole drying stage finishes, exhausting the condensate connection pool
+	// over a long production run. Close it here, within the iteration.
+	coordinator.state.OpenDrain()
+	closed := false
+	closeDrain := func() {
+		if closed {
+			return
+		}
+		closed = true
+		coordinator.state.CloseDrain()
+		_ = drain.Close()
+	}
+	defer closeDrain()
+	if err := ctx.Err(); err != nil {
+		if coordinator.journal != nil {
+			coordinator.journal.Append(runID, "dryer.failed", map[string]string{"error": err.Error()})
+		}
+		return err
+	}
+	coordinator.state.CompleteCycle(moisture)
+	return nil
 }
 
 func (coordinator *Coordinator) Status() map[string]interface{} {
