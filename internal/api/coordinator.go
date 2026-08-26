@@ -35,19 +35,25 @@ func (coordinator *StreamCoordinator) Stream(ctx context.Context, writer io.Writ
 					if !ok {
 						return
 					}
+					// Hold the lock across sequence assignment, encoding, and
+					// flushing. The shared writer is not safe for concurrent
+					// writes, so serializing the whole emit prevents two NDJSON
+					// records from interleaving their bytes when the tension and
+					// quality goroutines emit at the same time.
 					coordinator.mu.Lock()
 					coordinator.sequence++
 					update.Sequence = coordinator.sequence
-					coordinator.mu.Unlock()
 					if update.CreatedAt.IsZero() {
 						update.CreatedAt = time.Now().UTC()
 					}
-					if err := encoder.Encode(update); err != nil {
-						failures <- err
-						return
-					}
+					err := encoder.Encode(update)
 					if flusher, ok := writer.(interface{ Flush() }); ok {
 						flusher.Flush()
+					}
+					coordinator.mu.Unlock()
+					if err != nil {
+						failures <- err
+						return
 					}
 				}
 			}
