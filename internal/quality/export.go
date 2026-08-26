@@ -35,7 +35,15 @@ func (exporter *Exporter) Write(runID model.ID, target CommitWriter) error {
 			return err
 		}
 	}
-	compressor.Close()
+	// Close flushes the remaining compressed data and writes the gzip trailer
+	// (CRC32 + uncompressed size). On a full disk this is the last write that
+	// can fail, leaving a truncated gzip stream that decompresses to an
+	// unexpected EOF. The error must be surfaced and the target aborted rather
+	// than committed, otherwise a partial file is published as complete.
+	if err := compressor.Close(); err != nil {
+		target.Abort()
+		return err
+	}
 	if err := target.Commit(); err != nil {
 		target.Abort()
 		return err
