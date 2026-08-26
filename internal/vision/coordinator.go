@@ -62,13 +62,20 @@ func (coordinator *Coordinator) Analyze(ctx context.Context, frame model.VisionF
 	result := make(chan struct {
 		analysis Analysis
 		err      error
-	})
+	}, 1)
 	go func() {
 		analysis, err := coordinator.analyzer(context.WithoutCancel(ctx), model.CloneFrame(frame))
-		result <- struct {
+		// The caller may have timed out and stopped reading. Use a non-blocking
+		// send so the goroutine never gets stuck delivering a result nobody will
+		// consume; otherwise the worker slot would leak and active would grow
+		// without bound, eventually starving all new frames with ErrNoWorker.
+		select {
+		case result <- struct {
 			analysis Analysis
 			err      error
-		}{analysis: analysis, err: err}
+		}{analysis: analysis, err: err}:
+		default:
+		}
 		<-coordinator.capacity
 		coordinator.mu.Lock()
 		coordinator.active--
