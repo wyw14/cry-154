@@ -41,10 +41,16 @@ func (coordinator *Coordinator) Advance(snapshot model.RunSnapshot, meter float6
 	return coordinator.ledger.Advance(snapshot.RunID, meter, snapshot.Stage)
 }
 
+// Coordinator serializes fabric transitions across Start, Advance and
+// Cutover. The mutex is only a short-lived critical-section guard; no method
+// may hold it while waiting on tension (the external controller) or on the
+// cutover callback, because the callback re-enters the mutex. Doing so would
+// deadlock: the goroutine waiting for the tension result keeps the mutex while
+// the callback goroutine blocks trying to acquire it.
 func (coordinator *Coordinator) Cutover(ctx context.Context, snapshot model.RunSnapshot, nextRoll string) (model.RunSnapshot, error) {
 	coordinator.mu.Lock()
-	defer coordinator.mu.Unlock()
 	_, generation, err := coordinator.state.BeginCutover(nextRoll)
+	coordinator.mu.Unlock()
 	if err != nil {
 		return model.RunSnapshot{}, err
 	}
@@ -61,6 +67,8 @@ func (coordinator *Coordinator) Cutover(ctx context.Context, snapshot model.RunS
 	if err != nil {
 		return model.RunSnapshot{}, err
 	}
+	coordinator.mu.Lock()
+	defer coordinator.mu.Unlock()
 	if _, err := coordinator.ledger.Close(snapshot.RunID, snapshot.UpdatedAt.Sub(snapshot.StartedAt).Seconds()); err != nil {
 		return model.RunSnapshot{}, err
 	}
