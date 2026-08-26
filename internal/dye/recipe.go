@@ -35,6 +35,10 @@ func StreamRecipe(recipe model.Recipe) io.ReadCloser {
 				Rejected:      material.Code == "reject",
 			}
 			if err := encoder.Encode(wire); err != nil {
+				// Propagate the producer failure to the read end so the
+				// decoder returns the error instead of blocking on a pipe
+				// read whose writer was abandoned mid-stream.
+				writer.CloseWithError(err)
 				return
 			}
 		}
